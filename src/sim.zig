@@ -10,23 +10,38 @@ const IterationError = error{IterationError}.IterationError;
 const World = @import("world.zig").World;
 
 pub const Simulation = struct {
+    io: std.Io,
+
     world_size: usize,
     world: World,
     num_species: u8,
     total_iterations: usize = 0,
 
-    pub fn init(world_size: usize, num_species: u8, allocator: Allocator) !Simulation {
+    pub fn init(world_size: usize, num_species: u8, allocator: Allocator, io: std.Io) !Simulation {
         var world = try World.init(allocator, world_size);
         errdefer world.deinit(allocator);
 
-        setup(&world, num_species);
+        setup(&world, num_species, io);
 
-        return Simulation{ .world_size = world_size, .world = world, .num_species = num_species };
+        return Simulation{ .io = io, .world_size = world_size, .world = world, .num_species = num_species };
+    }
+
+    pub fn clone(self: *const Simulation, allocator: Allocator) !Simulation {
+        const cells_clone = try self.world.cells.clone(allocator);
+        const world = World{ .cells = cells_clone, .world_size = self.world_size };
+
+        return Simulation{
+            .io = self.io,
+            .world_size = self.world_size,
+            .world = world,
+            .num_species = self.num_species,
+            .total_iterations = self.total_iterations,
+        };
     }
 
     pub fn reset(self: *Simulation) void {
         self.world.cells.clearRetainingCapacity();
-        setup(&self.world, self.num_species);
+        setup(&self.world, self.num_species, self.io);
         self.total_iterations = 0;
     }
 
@@ -38,16 +53,13 @@ pub const Simulation = struct {
         try self.runSingle(&self.world, max_iterations, allocator);
     }
 
-    pub fn render(
-        self: *const Simulation, 
-        image: *Image, 
-        strength: f32, 
-        allocator: Allocator
-    ) !void {
-        const seed = std.crypto.random.int(u64);
+    pub fn render(self: *const Simulation, image: *Image, strength: f32, allocator: Allocator) !void {
+        var seed: u64 = 0;
+
+        self.io.random(@ptrCast(&seed));
+
         var prng = std.Random.DefaultPrng.init(seed);
         const rand = prng.random();
-
 
         var color_list = try allocator.alloc(color.Rgba32, self.total_iterations);
         defer allocator.free(color_list);
@@ -69,7 +81,7 @@ pub const Simulation = struct {
             pixel.* = color_list[last_mutation];
         }
     }
-    
+
     pub fn jsonStringify(self: Simulation, jw: anytype) !void {
         try jw.beginObject();
         try jw.objectField("totalIterations");
@@ -109,16 +121,23 @@ pub const Simulation = struct {
         var to_wake = try std.DynamicBitSetUnmanaged.initEmpty(allocator, to_check.capacity());
         defer to_wake.deinit(allocator);
 
-        const seed = std.crypto.random.int(usize);
+        var seed: u64 = 0;
+
+        self.io.random(@ptrCast(&seed));
+
         var prng = std.Random.DefaultPrng.init(seed);
         const random = prng.random();
 
         var mutated = true;
         var iterations: usize = 1;
 
-        const stdout = std.io.getStdOut().writer();
+        var buf: [128]u8 = @splat(0);
 
-        var timer = try std.time.Timer.start();
+        const stdout_file = std.Io.File.stdout();
+        var stdout_writer = stdout_file.writer(self.io, &buf);
+        const stdout = &stdout_writer.interface;
+
+        const prev_timestamp = std.Io.Timestamp.now(self.io, .awake);
         var ns_prev: f64 = 0;
 
         while (mutated and iterations <= max_iterations) : (iterations += 1) {
@@ -132,10 +151,15 @@ pub const Simulation = struct {
             to_sleep.setAll();
             to_wake.unsetAll();
 
-            const ns = timer.read();
-            const ns_float: f64 = @floatFromInt(ns);
+            const now = std.Io.Timestamp.now(self.io, .awake);
+            const ns = prev_timestamp.durationTo(now);
+            const ns_float: f64 = @floatFromInt(ns.nanoseconds);
             const iter_float: f64 = @floatFromInt(iterations);
-            try stdout.print("\u{1b}[2KIteration: {d: >8}, Duration: {d: >8.3}s, FPS: {d: >10.3}, IPS: {d: >10.3}\r", .{ iterations, ns_float / std.time.ns_per_s, std.time.ns_per_s / (ns_float - ns_prev), (iter_float * std.time.ns_per_s / ns_float) });
+            try stdout.print(
+                "\u{1b}[2KIteration: {d: >8}, Duration: {d: >8.3}s, FPS: {d: >10.3}, IPS: {d: >10.3}\r",
+                .{ iterations, ns_float / std.time.ns_per_s, std.time.ns_per_s / (ns_float - ns_prev), (iter_float * std.time.ns_per_s / ns_float) },
+            );
+            try stdout.flush();
             ns_prev = ns_float;
         } else if (iterations >= max_iterations) {
             @branchHint(.cold);
@@ -144,6 +168,7 @@ pub const Simulation = struct {
         }
 
         try stdout.writeByte('\n');
+        try stdout.flush();
 
         self.total_iterations = iterations;
     }
@@ -205,14 +230,7 @@ pub const Simulation = struct {
         return mutated;
     }
 
-    fn getNewSpecies(
-        self: *const Simulation, 
-        cells: []u8, 
-        index: usize, 
-        bucket: []u8, 
-        random: std.Random, 
-        sleep: *bool
-    ) u8 {
+    fn getNewSpecies(self: *const Simulation, cells: []u8, index: usize, bucket: []u8, random: std.Random, sleep: *bool) u8 {
         @memset(bucket, 0);
 
         sleep.* = false;
@@ -242,7 +260,7 @@ pub const Simulation = struct {
             }
         }
 
-        if (max_count >= 5)
+        if (max_count > 5)
             sleep.* = true;
 
         return @intCast(max_idx);
@@ -266,14 +284,16 @@ pub const Simulation = struct {
         };
     }
 
-    inline fn setup(world: *World, num_species: u8) void {
-        const seed = std.crypto.random.int(u64);
+    inline fn setup(world: *World, num_species: u8, io: std.Io) void {
+        var seed: u64 = 0;
+        io.random(@ptrCast(&seed));
+
         var prng = std.Random.DefaultPrng.init(seed);
         const rand = prng.random();
 
         for (0..world.world_size * world.world_size) |_| {
             const species = rand.uintLessThan(u8, num_species);
-            world.cells.appendAssumeCapacity(.{.species = species, .last_mutation = 0, .times_mutated = 0});
+            world.cells.appendAssumeCapacity(.{ .species = species, .last_mutation = 0, .times_mutated = 0 });
         }
     }
 };

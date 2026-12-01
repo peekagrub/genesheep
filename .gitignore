@@ -1,6 +1,7 @@
 *.png
 *.json
-zig-out/
-.zig-cache/
+zig-out
+zig-pkg
+.zig-cache
 flamegraph.*
 perf.*

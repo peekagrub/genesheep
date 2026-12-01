@@ -1,35 +1,27 @@
 const std = @import("std");
 const zigimg = @import("zigimg");
 const cli = @import("cli");
+const zeit = @import("zeit");
+
 const Allocator = std.mem.Allocator;
 const Simulation = @import("sim.zig").Simulation;
 const World = @import("world.zig").World;
 
-const c = @cImport({
-    @cInclude("time.h");
-});
-
 var config = struct {
     world_size: usize = 500,
     max_iterations: usize = 0,
-    num_species: u8 = 5,
+    num_species: u8 = 4,
     mut_strength: f32 = 1.0,
-    batch: std.meta.Int(.signed, @typeInfo(usize).int.bits + 1) = 0,
+    batch: @Int(.signed, @typeInfo(usize).int.bits + 1) = 0,
 
-    alloc: ?Allocator = null,
+    init: std.process.Init = undefined,
 }{};
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const allocator = gpa.allocator();
-    defer {
-        const deinit_status = gpa.deinit();
-        if (deinit_status == .leak) @panic("TEST FAIL");
-    }
+pub fn main(init: std.process.Init) !void {
+    config.init = init;
 
-    config.alloc = allocator;
-
-    var r = try cli.AppRunner.init(allocator);
+    var r = cli.AppRunner.init(&init);
+    defer r.deinit();
 
     const app = cli.App{
         .command = cli.Command{
@@ -51,7 +43,7 @@ pub fn main() !void {
                     .long_name = "num_species",
                     .short_alias = 'n',
                     .value_ref = r.mkRef(&config.num_species),
-                    .help = "The number of species in the simulation. Default is 5.",
+                    .help = "The number of species in the simulation. Default is 4.",
                 },
                 cli.Option{
                     .long_name = "mut_str",
@@ -67,15 +59,12 @@ pub fn main() !void {
                 },
             }),
             .target = .{
-                .action = .{
-                    .exec = runGenesheep,
-                },
+                .action = .{ .exec = runGenesheep },
             },
         },
     };
 
-    try r.run(&app);
-
+    return r.run(&app);
 }
 
 fn runGenesheep() !void {
@@ -109,19 +98,26 @@ fn runGenesheep() !void {
 
     const buffer_size = sim_run_buffer;
 
-    const allocator = config.alloc.?;
+    const allocator = config.init.gpa;
     const buffer = try allocator.alloc(u8, buffer_size);
     defer allocator.free(buffer);
 
     var fixed_buffer = std.heap.FixedBufferAllocator.init(buffer);
     const buffer_alloc = fixed_buffer.allocator();
 
-    var sim = try Simulation.init(config.world_size, config.num_species, allocator);
+    var sim = try Simulation.init(config.world_size, config.num_species, allocator, config.init.io);
     defer sim.deinit(allocator);
 
-    const stdout = std.io.getStdOut().writer();
+    var buf: [64]u8 = undefined;
+
+    const stdout_file = std.Io.File.stdout();
+    var stdout_writer = stdout_file.writer(config.init.io, &buf);
+    const stdout = &stdout_writer.interface;
     _ = try stdout.write("\u{1b}[?25l");
     defer stdout.print("\u{1b}[?25h", .{}) catch {};
+    try stdout.flush();
+
+    var sim_clone: Simulation = undefined;
 
     var batch_num: usize = 0;
 
@@ -133,31 +129,11 @@ fn runGenesheep() !void {
 
         if (sim.run(max_iterations, buffer_alloc)) {
             @branchHint(.likely);
-            var image = try zigimg.Image.create(allocator, config.world_size, config.world_size, .rgba32);
-            defer image.deinit();
 
-            try sim.render(&image, config.mut_strength, allocator);
+            sim_clone = try sim.clone(allocator);
 
-            const time = c.time(null);
-            const local_time = c.localtime(&time);
-
-            const file_name_base = try format_time(local_time, sim.total_iterations, allocator);
-            defer allocator.free(file_name_base);
-
-            const image_file_name = try std.fmt.allocPrint(allocator, "{s}.png", .{file_name_base});
-            defer allocator.free(image_file_name);
-
-            const json_file_name = try std.fmt.allocPrint(allocator, "{s}.json", .{file_name_base});
-            defer allocator.free(json_file_name);
-
-            try image.writeToFilePath(image_file_name, .{ .png = .{} });
-            try stdout.print("Saved image {s}\n", .{image_file_name});
-
-            const json_file = try std.fs.cwd().createFile(json_file_name, .{});
-            defer json_file.close();
-
-            _ = try std.json.stringify(sim, .{}, json_file.writer());
-            try stdout.print("Saved simulation data {s}\n", .{json_file_name});
+            const write_thread = try std.Thread.spawn(.{}, writeSimulationFiles, .{ &sim_clone, allocator });
+            write_thread.detach();
         } else |err| {
             try stdout.print("Error: {any}\n", .{err});
         }
@@ -168,13 +144,75 @@ fn runGenesheep() !void {
     }
 }
 
-fn format_time(local_time: [*c]c.struct_tm, iterations: usize, allocator: std.mem.Allocator) ![]u8 {
-    const year: u16 = @intCast(local_time.*.tm_year + 1900);
-    const month: u8 = @intCast(local_time.*.tm_mon);
-    const day: u8 = @intCast(local_time.*.tm_mday);
-    const hour: u8 = @intCast(local_time.*.tm_hour);
-    const minute: u8 = @intCast(local_time.*.tm_min);
-    const second: u8 = @intCast(local_time.*.tm_sec);
+fn writeSimulationFiles(sim: *Simulation, allocator: Allocator) !void {
+    defer sim.deinit(allocator);
+
+    const io = sim.io;
+
+    const local = try zeit.local(allocator, io, .{});
+
+    const now = zeit.instant(.{ .now = io }, &local);
+    const dt = now.time();
+
+    const file_name_base = try format_time(dt, sim.total_iterations, allocator);
+    defer allocator.free(file_name_base);
+
+    var image_future = io.async(saveImage, .{ io, sim, file_name_base, allocator });
+    var json_future = io.async(saveJson, .{ io, sim, file_name_base, allocator });
+
+    const image_result = image_future.await(io);
+    const json_result = json_future.await(io);
+
+    try image_result;
+    try json_result;
+
+    var buf: [128]u8 = undefined;
+
+    const stdout_file = std.Io.File.stdout();
+    var stdout_writer = stdout_file.writer(io, &buf);
+    const stdout = &stdout_writer.interface;
+
+    try stdout.print("\u{1b}[0KSaved simulation data {s}\n", .{file_name_base});
+
+    try stdout.flush();
+}
+
+fn saveImage(io: std.Io, sim: *const Simulation, file_name_base: []const u8, allocator: Allocator) !void {
+    var image_write_buf: [2048]u8 = undefined;
+
+    const image_file_name = try std.fmt.allocPrint(allocator, "{s}.png", .{file_name_base});
+    defer allocator.free(image_file_name);
+
+    var image = try zigimg.Image.create(allocator, config.world_size, config.world_size, .rgba32);
+    defer image.deinit(allocator);
+
+    try sim.render(&image, config.mut_strength, allocator);
+
+    try image.writeToFilePath(allocator, io, image_file_name, &image_write_buf, .{ .png = .{} });
+}
+
+fn saveJson(io: std.Io, sim: *const Simulation, file_name_base: []const u8, allocator: Allocator) !void {
+    var json_write_buf: [2048]u8 = undefined;
+
+    const json_file_name = try std.fmt.allocPrint(allocator, "{s}.json", .{file_name_base});
+    defer allocator.free(json_file_name);
+
+    const json_file = try std.Io.Dir.createFile(std.Io.Dir.cwd(), io, json_file_name, .{ .truncate = true });
+    defer json_file.close(io);
+
+    var json_writer = json_file.writer(io, &json_write_buf);
+
+    try std.json.Stringify.value(sim, .{}, &json_writer.interface);
+    try json_writer.flush();
+}
+
+fn format_time(local_time: zeit.Time, iterations: usize, allocator: std.mem.Allocator) ![]u8 {
+    const year: u16 = @intCast(local_time.year);
+    const month: u8 = @intCast(@backingInt(local_time.month));
+    const day: u8 = @intCast(local_time.day);
+    const hour: u8 = @intCast(local_time.hour);
+    const minute: u8 = @intCast(local_time.minute);
+    const second: u8 = @intCast(local_time.second);
 
     return std.fmt.allocPrint(allocator, "{d}-{d:0>2}-{:0>2} {:0>2}-{:0>2}-{d:0>2}_i{d}", .{ year, month, day, hour, minute, second, iterations });
 }

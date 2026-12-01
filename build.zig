@@ -9,7 +9,6 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
     });
 
     const zigimg_dependency = b.dependency("zigimg", .{
@@ -22,8 +21,14 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    const zeit_dependency = b.dependency("zeit", .{
+        .target = target,
+        .optimize = optimize,
+    });
+
     exe_mod.addImport("zigimg", zigimg_dependency.module("zigimg"));
     exe_mod.addImport("cli", zigcli_dependency.module("cli"));
+    exe_mod.addImport("zeit", zeit_dependency.module("zeit"));
 
     const exe = b.addExecutable(.{
         .name = "genesheep",
@@ -34,11 +39,9 @@ pub fn build(b: *std.Build) void {
 
     const run_cmd = b.addRunArtifact(exe);
 
-    run_cmd.step.dependOn(b.getInstallStep());
+    run_cmd.addPassthruArgs();
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.step.dependOn(b.getInstallStep());
 
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
