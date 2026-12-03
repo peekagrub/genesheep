@@ -29,6 +29,11 @@ pub fn build(b: *std.Build) void {
     exe_mod.addImport("zigimg", zigimg_dependency.module("zigimg"));
     exe_mod.addImport("cli", zigcli_dependency.module("cli"));
     exe_mod.addImport("zeit", zeit_dependency.module("zeit"));
+    exe_mod.addImport("raddbg", b.dependency("raddbg", .{
+        .target = target,
+        .optimize = optimize,
+        .enabled = false,
+    }).module("raddbg"));
 
     const exe = b.addExecutable(.{
         .name = "genesheep",
@@ -46,12 +51,21 @@ pub fn build(b: *std.Build) void {
     const run_step = b.step("run", "Run the app");
     run_step.dependOn(&run_cmd.step);
 
-    const exe_unit_tests = b.addTest(.{
-        .root_module = exe_mod,
+    const raddbg_dependency = b.dependency("raddbg", .{
+        .target = target,
+        .optimize = optimize,
+        .enabled = true,
     });
 
-    const run_exe_unit_tests = b.addRunArtifact(exe_unit_tests);
+    const debug_exe = b.addExecutable(.{
+        .name = "genesheep_debug",
+        .root_module = exe_mod,
+        .use_llvm = true,
+    });
+    debug_exe.root_module.addImport("raddbg", raddbg_dependency.module("raddbg"));
 
-    const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_exe_unit_tests.step);
+    const debug_step = b.step("debug", "Run program in raddebugger");
+
+    const debug_run = @import("raddbg").addDebugProgram(raddbg_dependency, debug_exe, .{});
+    debug_step.dependOn(&debug_run.step);
 }

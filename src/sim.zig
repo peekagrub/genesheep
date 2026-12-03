@@ -1,6 +1,8 @@
 const std = @import("std");
 const zigimg = @import("zigimg");
 const builtin = @import("builtin");
+const raddbg = @import("raddbg");
+
 const Allocator = std.mem.Allocator;
 const Image = zigimg.Image;
 const color = zigimg.color;

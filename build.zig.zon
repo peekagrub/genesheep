@@ -28,7 +28,7 @@
 
     // Tracks the earliest Zig version that the package considers to be a
     // supported use case.
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
 
     // This field is optional.
     // Each dependency must either provide a `url` and `hash`, or a `path`.
@@ -47,6 +47,10 @@
         .zeit = .{
             .url = "git+https://github.com/rockorager/zeit?ref=main#da336369d4e05f9ea38d86c481f269bc2a435560",
             .hash = "zeit-0.10.0-5I6bkxS-AgCYLeTbtGwmBxzrIC5w1x3dP75Ob3FlH-SC",
+        },
+        .raddbg = .{
+            .url = "git+https://github.com/zivoy/zig-raddbg#be19f833fcc54a4ae93b8786266e4fcd00e1cf67",
+            .hash = "raddbg-0.9.29-qKUqQiOfAABu9S2CyXboyPPT-pQfJXquLGu5ou3F2XoE",
         },
     },
     .paths = .{

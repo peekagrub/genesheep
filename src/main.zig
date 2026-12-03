@@ -2,10 +2,15 @@ const std = @import("std");
 const zigimg = @import("zigimg");
 const cli = @import("cli");
 const zeit = @import("zeit");
+const raddbg = @import("raddbg");
 
 const Allocator = std.mem.Allocator;
 const Simulation = @import("sim.zig").Simulation;
 const World = @import("world.zig").World;
+
+comptime {
+    raddbg.std_views.registerDefaults();
+}
 
 var config = struct {
     world_size: usize = 500,
