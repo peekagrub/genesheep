@@ -155,9 +155,16 @@ pub const Simulation = struct {
             const ns = prev_timestamp.durationTo(now);
             const ns_float: f64 = @floatFromInt(ns.nanoseconds);
             const iter_float: f64 = @floatFromInt(iterations);
+            const ns_timestep = ns_float - ns_prev;
+
             try stdout.print(
-                "\u{1b}[2KIteration: {d: >8}, Duration: {d: >8.3}s, FPS: {d: >10.3}, IPS: {d: >10.3}\r",
-                .{ iterations, ns_float / std.time.ns_per_s, std.time.ns_per_s / (ns_float - ns_prev), (iter_float * std.time.ns_per_s / ns_float) },
+                "\u{1b}[2KIteration: {d: >8}, Duration: {d: >8.3}s, IPS: {d: >10.3}, Total IPS: {d: >10.3}\r",
+                .{
+                    iterations,
+                    ns_float / std.time.ns_per_s,
+                    std.time.ns_per_s / ns_timestep,
+                    iter_float * std.time.ns_per_s / ns_float,
+                },
             );
             try stdout.flush();
             ns_prev = ns_float;
