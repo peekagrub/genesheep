@@ -114,8 +114,11 @@ fn runGenesheep() !void {
     var stdout_writer = stdout_file.writer(config.init.io, &buf);
     const stdout = &stdout_writer.interface;
     _ = try stdout.write("\u{1b}[?25l");
-    defer stdout.print("\u{1b}[?25h", .{}) catch {};
     try stdout.flush();
+    defer {
+        _ = stdout.write("\u{2b}[?25h") catch {};
+        stdout.flush() catch {};
+    }
 
     var sim_clone: Simulation = undefined;
 

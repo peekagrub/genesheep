@@ -251,10 +251,7 @@ pub const Simulation = struct {
         var max_idx: usize = 0;
         var max_count: u8 = 0;
         for (0.., bucket) |n, count| {
-            if (max_count < count) {
-                max_idx = n;
-                max_count = count;
-            } else if (max_count == count and random.int(i8) >= 0) {
+            if (max_count < count or (max_count == count and random.boolean())) {
                 max_idx = n;
                 max_count = count;
             }
