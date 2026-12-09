@@ -73,6 +73,8 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn runGenesheep() !void {
+    const io = config.init.io;
+
     const max_iterations: usize = blk: {
         if (config.max_iterations == 0) {
             break :blk std.math.maxInt(usize);
@@ -90,6 +92,7 @@ fn runGenesheep() !void {
     const sim_run_buffer = sim_run_buf: {
         const bitset_buffer = blk: {
             const num_bits = config.world_size * config.world_size;
+
             const numerator = num_bits + (@typeInfo(std.DynamicBitSetUnmanaged.MaskInt).int.bits - 1);
             const usize_per_bitset = (numerator / @typeInfo(std.DynamicBitSetUnmanaged.MaskInt).int.bits) + 1;
             break :blk (usize_per_bitset * 8) * 3;
@@ -110,22 +113,18 @@ fn runGenesheep() !void {
     var fixed_buffer = std.heap.FixedBufferAllocator.init(buffer);
     const buffer_alloc = fixed_buffer.allocator();
 
-    var sim = try Simulation.init(config.world_size, config.num_species, allocator, config.init.io);
+    var sim = try Simulation.init(config.world_size, config.num_species, allocator, io);
     defer sim.deinit(allocator);
 
     var buf: [64]u8 = undefined;
 
     const stdout_file = std.Io.File.stdout();
-    var stdout_writer = stdout_file.writer(config.init.io, &buf);
+    var stdout_writer = stdout_file.writer(io, &buf);
     const stdout = &stdout_writer.interface;
     _ = try stdout.write("\u{1b}[?25l");
     try stdout.flush();
-    defer {
-        _ = stdout.write("\u{2b}[?25h") catch {};
-        stdout.flush() catch {};
-    }
 
-    var sim_clone: Simulation = undefined;
+    var write_future: ?std.Io.Future(@typeInfo(@TypeOf(writeSimulationFiles)).@"fn".return_type.?) = null;
 
     var batch_num: usize = 0;
 
@@ -138,10 +137,12 @@ fn runGenesheep() !void {
         if (sim.run(max_iterations, buffer_alloc)) {
             @branchHint(.likely);
 
-            sim_clone = try sim.clone(allocator);
+            const sim_clone = try sim.clone(allocator);
 
-            const write_thread = try std.Thread.spawn(.{}, writeSimulationFiles, .{ &sim_clone, allocator });
-            write_thread.detach();
+            if (write_future) |*future| {
+                try future.await(io);
+            }
+            write_future = config.init.io.async(writeSimulationFiles, .{ sim_clone, allocator });
         } else |err| {
             try stdout.print("Error: {any}\n", .{err});
         }
@@ -150,14 +151,20 @@ fn runGenesheep() !void {
 
         sim.reset();
     }
+
+    if (write_future) |*future| {
+        try future.await(io);
+    }
 }
 
-fn writeSimulationFiles(sim: *Simulation, allocator: Allocator) !void {
-    defer sim.deinit(allocator);
+fn writeSimulationFiles(sim: Simulation, allocator: Allocator) !void {
+    var sim_mut = sim;
+    defer sim_mut.deinit(allocator);
 
     const io = sim.io;
 
     const local = try zeit.local(allocator, io, .{});
+    defer local.deinit();
 
     const now = zeit.instant(.{ .now = io }, &local);
     const dt = now.time();
@@ -165,8 +172,8 @@ fn writeSimulationFiles(sim: *Simulation, allocator: Allocator) !void {
     const file_name_base = try format_time(dt, sim.total_iterations, allocator);
     defer allocator.free(file_name_base);
 
-    var image_future = io.async(saveImage, .{ io, sim, file_name_base, allocator });
-    var json_future = io.async(saveJson, .{ io, sim, file_name_base, allocator });
+    var image_future = io.async(saveImage, .{ io, &sim, file_name_base, allocator });
+    var json_future = io.async(saveJson, .{ io, &sim, file_name_base, allocator });
 
     const image_result = image_future.await(io);
     const json_result = json_future.await(io);
@@ -186,8 +193,6 @@ fn writeSimulationFiles(sim: *Simulation, allocator: Allocator) !void {
 }
 
 fn saveImage(io: std.Io, sim: *const Simulation, file_name_base: []const u8, allocator: Allocator) !void {
-    var image_write_buf: [2048]u8 = undefined;
-
     const image_file_name = try std.fmt.allocPrint(allocator, "{s}.png", .{file_name_base});
     defer allocator.free(image_file_name);
 
@@ -196,17 +201,19 @@ fn saveImage(io: std.Io, sim: *const Simulation, file_name_base: []const u8, all
 
     try sim.render(&image, config.mut_strength, allocator);
 
+    var image_write_buf: [2048]u8 = undefined;
+
     try image.writeToFilePath(allocator, io, image_file_name, &image_write_buf, .{ .png = .{} });
 }
 
 fn saveJson(io: std.Io, sim: *const Simulation, file_name_base: []const u8, allocator: Allocator) !void {
-    var json_write_buf: [2048]u8 = undefined;
-
     const json_file_name = try std.fmt.allocPrint(allocator, "{s}.json", .{file_name_base});
     defer allocator.free(json_file_name);
 
     const json_file = try std.Io.Dir.createFile(std.Io.Dir.cwd(), io, json_file_name, .{ .truncate = true });
     defer json_file.close(io);
+
+    var json_write_buf: [2048]u8 = undefined;
 
     var json_writer = json_file.writer(io, &json_write_buf);
 
