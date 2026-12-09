@@ -72,10 +72,7 @@ pub const World = struct {
         self.cells.deinit(allocator);
     }
 
-    pub fn format(self: *const World, comptime fmt: []const u8, options: std.fmt.FormatOptions, writer: anytype) !void {
-        _ = fmt;
-        _ = options;
-
+    pub fn format(self: *const World, writer: anytype) !void {
         try writer.print("World size: {0d}x{0d}\n", .{self.world_size});
 
         const species = self.cells.items(.species);
