@@ -137,12 +137,10 @@ fn runGenesheep() !void {
         if (sim.run(max_iterations, buffer_alloc)) {
             @branchHint(.likely);
 
-            const sim_clone = try sim.clone(allocator);
-
             if (write_future) |*future| {
                 try future.await(io);
             }
-            write_future = config.init.io.async(writeSimulationFiles, .{ sim_clone, allocator });
+            write_future = config.init.io.async(writeSimulationFiles, .{ try sim.clone(allocator), allocator });
         } else |err| {
             try stdout.print("Error: {any}\n", .{err});
         }
@@ -169,7 +167,7 @@ fn writeSimulationFiles(sim: Simulation, allocator: Allocator) !void {
     const now = zeit.instant(.{ .now = io }, &local);
     const dt = now.time();
 
-    const file_name_base = try format_time(dt, sim.total_iterations, allocator);
+    const file_name_base = try format_time(dt, sim.total_iterations, sim.num_species, allocator);
     defer allocator.free(file_name_base);
 
     var image_future = io.async(saveImage, .{ io, &sim, file_name_base, allocator });
@@ -221,7 +219,7 @@ fn saveJson(io: std.Io, sim: *const Simulation, file_name_base: []const u8, allo
     try json_writer.flush();
 }
 
-fn format_time(local_time: zeit.Time, iterations: usize, allocator: std.mem.Allocator) ![]u8 {
+fn format_time(local_time: zeit.Time, iterations: usize, species: u8, allocator: std.mem.Allocator) ![]u8 {
     const year: u16 = @intCast(local_time.year);
     const month: u8 = @intCast(@backingInt(local_time.month));
     const day: u8 = @intCast(local_time.day);
@@ -229,5 +227,5 @@ fn format_time(local_time: zeit.Time, iterations: usize, allocator: std.mem.Allo
     const minute: u8 = @intCast(local_time.minute);
     const second: u8 = @intCast(local_time.second);
 
-    return std.fmt.allocPrint(allocator, "{d}-{d:0>2}-{:0>2} {:0>2}-{:0>2}-{d:0>2}_i{d}", .{ year, month, day, hour, minute, second, iterations });
+    return std.fmt.allocPrint(allocator, "{d}-{d:0>2}-{:0>2} {:0>2}-{:0>2}-{d:0>2}_i{d}_s{d}", .{ year, month, day, hour, minute, second, iterations, species });
 }
