@@ -84,7 +84,7 @@ pub const Simulation = struct {
         }
     }
 
-    pub fn jsonStringify(self: Simulation, jw: anytype) !void {
+    pub fn jsonStringify(self: Simulation, jw: *std.json.Stringify) !void {
         try jw.beginObject();
         try jw.objectField("totalIterations");
         try jw.write(self.total_iterations);
@@ -92,7 +92,7 @@ pub const Simulation = struct {
         try jw.write(self.world_size);
         try jw.objectField("worldY");
         try jw.write(self.world_size);
-        try jw.objectField("worldY");
+        try jw.objectField("pixels");
         try jw.beginArray();
         for (0..self.world.cells.len) |i| {
             const cell = self.world.cells.get(i);
