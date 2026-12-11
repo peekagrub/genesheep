@@ -215,7 +215,7 @@ fn saveJson(io: std.Io, sim: *const Simulation, file_name_base: []const u8, allo
 
     var json_writer = json_file.writer(io, &json_write_buf);
 
-    try std.json.Stringify.value(sim, .{}, &json_writer.interface);
+    try std.json.Stringify.value(sim, .{ .whitespace = .indent_1 }, &json_writer.interface);
     try json_writer.flush();
 }
 

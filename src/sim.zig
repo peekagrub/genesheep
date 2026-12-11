@@ -14,6 +14,8 @@ const World = @import("world.zig").World;
 pub const Simulation = struct {
     io: std.Io,
 
+    prng: std.Random.DefaultPrng,
+
     world_size: usize,
     world: World,
     num_species: u8,
@@ -23,9 +25,11 @@ pub const Simulation = struct {
         var world = try World.init(allocator, world_size);
         errdefer world.deinit(allocator);
 
-        setup(&world, num_species, io);
+        var prng = std.Random.DefaultPrng.init(0);
 
-        return Simulation{ .io = io, .world_size = world_size, .world = world, .num_species = num_species };
+        setup(&world, num_species, io, &prng);
+
+        return Simulation{ .io = io, .prng = prng, .world_size = world_size, .world = world, .num_species = num_species };
     }
 
     pub fn clone(self: *const Simulation, allocator: Allocator) !Simulation {
@@ -34,6 +38,7 @@ pub const Simulation = struct {
 
         return Simulation{
             .io = self.io,
+            .prng = self.prng,
             .world_size = self.world_size,
             .world = world,
             .num_species = self.num_species,
@@ -43,7 +48,7 @@ pub const Simulation = struct {
 
     pub fn reset(self: *Simulation) void {
         self.world.cells.clearRetainingCapacity();
-        setup(&self.world, self.num_species, self.io);
+        setup(&self.world, self.num_species, self.io, &self.prng);
         self.total_iterations = 0;
     }
 
@@ -56,11 +61,7 @@ pub const Simulation = struct {
     }
 
     pub fn render(self: *const Simulation, image: *Image, strength: f32, allocator: Allocator) !void {
-        var seed: u64 = 0;
-
-        self.io.random(@ptrCast(&seed));
-
-        var prng = std.Random.DefaultPrng.init(seed);
+        var prng = self.prng;
         const rand = prng.random();
 
         var color_list = try allocator.alloc(color.Rgba32, self.total_iterations);
@@ -123,12 +124,7 @@ pub const Simulation = struct {
         var to_wake = try std.DynamicBitSetUnmanaged.initEmpty(allocator, to_check.capacity());
         defer to_wake.deinit(allocator);
 
-        var seed: u64 = 0;
-
-        self.io.random(@ptrCast(&seed));
-
-        var prng = std.Random.DefaultPrng.init(seed);
-        const random = prng.random();
+        const random = self.prng.random();
 
         var mutated = true;
         var iterations: usize = 1;
@@ -290,11 +286,13 @@ pub const Simulation = struct {
         };
     }
 
-    inline fn setup(world: *World, num_species: u8, io: std.Io) void {
+    inline fn setup(world: *World, num_species: u8, io: std.Io, prng: *std.Random.DefaultPrng) void {
         var seed: u64 = 0;
         io.random(@ptrCast(&seed));
 
-        var prng = std.Random.DefaultPrng.init(seed);
+        std.log.debug("seed: {d}", .{seed});
+
+        prng.seed(seed);
         const rand = prng.random();
 
         for (0..world.world_size * world.world_size) |_| {
